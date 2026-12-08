@@ -322,7 +322,7 @@ async function ensureAuthSchema(pool) {
     if (!found.length) await pool.query("ALTER TABLE users ADD UNIQUE INDEX " + indexName + " (" + column + ")");
   }
 
-  await pool.query(\`
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS auth_verifications (
       id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
       contact VARCHAR(254) NOT NULL,
@@ -338,7 +338,7 @@ async function ensureAuthSchema(pool) {
       INDEX idx_auth_verifications_lookup (contact, purpose, id),
       INDEX idx_auth_verifications_created (created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-  \`);
+  `);
 }
 
 module.exports = { createAuthRouter, ensureAuthSchema };
