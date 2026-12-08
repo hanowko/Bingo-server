@@ -108,7 +108,7 @@ async function sendVerification(pool, contact, purpose, username = null) {
   }
 }
 
-function createAuthRouter(pool, jwtSecret) {
+function createAuthRouter(pool, jwtSecret, makeToken) {
   router.post("/register/start", async (req, res, next) => {
     try {
       const username = String(req.body.nickname || "").trim().toLowerCase();
