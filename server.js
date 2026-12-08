@@ -8,6 +8,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const mysql = require("mysql2/promise");
 const { Server } = require("socket.io");
+const { createAuthRouter, ensureAuthSchema } = require("./auth");
 
 const app = express();
 const server = http.createServer(app);
@@ -89,6 +90,8 @@ async function initializeDatabase() {
 function makeToken(user) {
   return jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: "30d" });
 }
+app.use("/api/auth", createAuthRouter(pool, JWT_SECRET, makeToken));
+
 function auth(req, res, next) {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
@@ -115,6 +118,8 @@ app.get("/ready", async (_req, res) => {
   catch (e) { res.status(503).json({ status: "not_ready", database: "disconnected", code: e.code || "DB_ERROR" }); }
 });
 
+app.post("/api/auth/register-legacy-disabled", async (req, res) => res.status(410).json({ error: "USE_VERIFIED_REGISTRATION" }));
+/* LEGACY REGISTRATION DISABLED
 app.post("/api/auth/register", async (req, res, next) => {
   try {
     const username = String(req.body.username || "").trim().toLowerCase();
@@ -139,6 +144,8 @@ app.post("/api/auth/register", async (req, res, next) => {
   }
 });
 
+*/
+/* LEGACY LOGIN DISABLED
 app.post("/api/auth/login", async (req, res, next) => {
   try {
     const username = String(req.body.username || "").trim().toLowerCase();
@@ -155,6 +162,7 @@ app.post("/api/auth/login", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+*/
 app.get("/api/users/me", auth, async (req, res, next) => {
   try {
     const [rows] = await pool.execute(
@@ -309,6 +317,7 @@ app.use((err, _req, res, _next) => {
 
 async function start() {
   await initializeDatabase();
+  await ensureAuthSchema(pool);
   server.listen(PORT, HOST, () => {
     console.log(`[NEXO] Server started on ${HOST}:${PORT}`);
     console.log("[NEXO] Database connected; tables checked/created.");
