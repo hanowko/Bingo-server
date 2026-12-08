@@ -8,6 +8,7 @@ const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const mysql = require("mysql2/promise");
 const { Server } = require("socket.io");
+const { createAuthRouter, ensureAuthSchema } = require("./auth");
 
 const app = express();
 const server = http.createServer(app);
@@ -18,13 +19,13 @@ const corsOrigins = (process.env.CORS_ORIGINS || "*").split(",").map(s => s.trim
 const corsConfig = corsOrigins.includes("*") ? { origin: "*" } : { origin: corsOrigins };
 
 if (!JWT_SECRET || JWT_SECRET.length < 32) {
-  console.error("[NEXO] JWT_SECRET отсутствует или слишком короткий. Проверь .env");
+  console.error("[Bingo] JWT_SECRET отсутствует или слишком короткий. Проверь .env");
   process.exit(1);
 }
 if (!process.env.DB_HOST || !process.env.DB_NAME || !process.env.DB_USER ||
     !process.env.DB_PASSWORD || process.env.DB_USER.startsWith("ВПИШИ_") ||
     process.env.DB_PASSWORD.startsWith("ВПИШИ_")) {
-  console.error("[NEXO] Заполни DB_USER и DB_PASSWORD в .env данными MariaDB из панели хостинга.");
+  console.error("[Bingo] Заполни DB_USER и DB_PASSWORD в .env данными MariaDB из панели хостинга.");
   process.exit(1);
 }
 
@@ -89,6 +90,8 @@ async function initializeDatabase() {
 function makeToken(user) {
   return jwt.sign({ id: user.id, username: user.username }, JWT_SECRET, { expiresIn: "30d" });
 }
+app.use("/api/auth", createAuthRouter(pool, JWT_SECRET, makeToken));
+
 function auth(req, res, next) {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
@@ -108,13 +111,15 @@ async function isMember(conversationId, userId) {
   return rows.length > 0;
 }
 
-app.get("/", (_req, res) => res.json({ name: "NEXO Server", status: "running" }));
+app.get("/", (_req, res) => res.json({ name: "Bingo Server", status: "running" }));
 app.get("/health", (_req, res) => res.json({ status: "ok" }));
 app.get("/ready", async (_req, res) => {
   try { await pool.query("SELECT 1"); res.json({ status: "ready", database: "connected" }); }
   catch (e) { res.status(503).json({ status: "not_ready", database: "disconnected", code: e.code || "DB_ERROR" }); }
 });
 
+app.post("/api/auth/register-legacy-disabled", async (req, res) => res.status(410).json({ error: "USE_VERIFIED_REGISTRATION" }));
+/* LEGACY REGISTRATION DISABLED
 app.post("/api/auth/register", async (req, res, next) => {
   try {
     const username = String(req.body.username || "").trim().toLowerCase();
@@ -139,6 +144,8 @@ app.post("/api/auth/register", async (req, res, next) => {
   }
 });
 
+*/
+/* LEGACY LOGIN DISABLED
 app.post("/api/auth/login", async (req, res, next) => {
   try {
     const username = String(req.body.username || "").trim().toLowerCase();
@@ -155,6 +162,7 @@ app.post("/api/auth/login", async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+*/
 app.get("/api/users/me", auth, async (req, res, next) => {
   try {
     const [rows] = await pool.execute(
@@ -309,18 +317,19 @@ app.use((err, _req, res, _next) => {
 
 async function start() {
   await initializeDatabase();
+  await ensureAuthSchema(pool);
   server.listen(PORT, HOST, () => {
-    console.log(`[NEXO] Server started on ${HOST}:${PORT}`);
-    console.log("[NEXO] Database connected; tables checked/created.");
+    console.log(`[Bingo] Server started on ${HOST}:${PORT}`);
+    console.log("[Bingo] Database connected; tables checked/created.");
   });
 }
 start().catch(error => {
-  console.error("[NEXO] Startup failed:", { code: error.code || "UNKNOWN", message: error.message || "No error message", sqlState: error.sqlState || null });
+  console.error("[Bingo] Startup failed:", { code: error.code || "UNKNOWN", message: error.message || "No error message", sqlState: error.sqlState || null });
   process.exit(1);
 });
 
 async function shutdown(signal) {
-  console.log(`[NEXO] ${signal}: shutting down`);
+  console.log(`[Bingo] ${signal}: shutting down`);
   server.close(async () => {
     try { io.close(); await pool.end(); } catch (e) { console.error(e.message); }
     process.exit(0);
