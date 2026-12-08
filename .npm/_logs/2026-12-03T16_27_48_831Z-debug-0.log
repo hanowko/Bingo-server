@@ -1,0 +1,127 @@
+0 verbose cli /usr/local/bin/node /usr/local/bin/npm
+1 info using npm@12.2.1
+2 info using node@v24.22.2
+3 silly config load:file:/usr/local/lib/node_modules/npm/npmrc
+4 silly config load:file:/home/container/.npmrc
+5 silly config load:file:/usr/local/etc/npmrc
+6 verbose title npm install
+7 verbose argv "install"
+8 verbose logfile logs-max:10 dir:/home/container/.npm/_logs/2026-12-03T16_27_48_831Z-
+9 verbose logfile /home/container/.npm/_logs/2026-12-03T16_27_48_831Z-debug-0.log
+10 silly logfile done cleaning log files
+11 silly packumentCache heap:1436286976 maxSize:359071744 maxEntrySize:179535872
+12 silly idealTree buildDeps
+13 silly reify moves {}
+14 silly audit bulk request {
+14 silly audit   '@socket.io/component-emitter': [ '3.1.2' ],
+14 silly audit   '@types/cors': [ '2.8.19' ],
+14 silly audit   '@types/node': [ '26.6.11' ],
+14 silly audit   '@types/ws': [ '8.18.2' ],
+14 silly audit   accepts: [ '1.3.8' ],
+14 silly audit   'array-flatten': [ '1.1.1' ],
+14 silly audit   'aws-ssl-profiles': [ '1.1.2' ],
+14 silly audit   bcryptjs: [ '2.4.3' ],
+14 silly audit   'body-parser': [ '1.20.9' ],
+14 silly audit   'buffer-equal-constant-time': [ '1.0.1' ],
+14 silly audit   bytes: [ '3.1.2' ],
+14 silly audit   'call-bind-apply-helpers': [ '1.0.2' ],
+14 silly audit   'call-bound': [ '1.0.4' ],
+14 silly audit   'content-disposition': [ '0.5.4' ],
+14 silly audit   'content-type': [ '1.0.5' ],
+14 silly audit   cookie: [ '0.7.2' ],
+14 silly audit   'cookie-signature': [ '1.0.7' ],
+14 silly audit   cors: [ '2.8.6' ],
+14 silly audit   debug: [ '2.6.9', '4.4.3' ],
+14 silly audit   depd: [ '2.0.0' ],
+14 silly audit   destroy: [ '1.2.0' ],
+14 silly audit   dotenv: [ '16.6.1' ],
+14 silly audit   'dunder-proto': [ '1.0.1' ],
+14 silly audit   'ecdsa-sig-formatter': [ '1.0.11' ],
+14 silly audit   'ee-first': [ '1.1.1' ],
+14 silly audit   encodeurl: [ '2.0.3' ],
+14 silly audit   'engine.io': [ '6.6.13' ],
+14 silly audit   'engine.io-parser': [ '5.2.3' ],
+14 silly audit   ms: [ '2.1.3', '2.0.0' ],
+14 silly audit   'es-define-property': [ '1.0.1' ],
+14 silly audit   'es-errors': [ '1.3.0' ],
+14 silly audit   'es-object-atoms': [ '1.1.2' ],
+14 silly audit   'escape-html': [ '1.0.3' ],
+14 silly audit   etag: [ '1.8.1' ],
+14 silly audit   express: [ '4.22.3' ],
+14 silly audit   finalhandler: [ '1.3.2' ],
+14 silly audit   forwarded: [ '0.2.0' ],
+14 silly audit   fresh: [ '0.5.2' ],
+14 silly audit   'function-bind': [ '1.1.2' ],
+14 silly audit   'generate-function': [ '2.3.1' ],
+14 silly audit   'get-intrinsic': [ '1.3.0' ],
+14 silly audit   'get-proto': [ '1.0.1' ],
+14 silly audit   gopd: [ '1.2.0' ],
+14 silly audit   'has-symbols': [ '1.1.0' ],
+14 silly audit   hasown: [ '2.0.4' ],
+14 silly audit   helmet: [ '8.3.0' ],
+14 silly audit   'http-errors': [ '2.0.1' ],
+14 silly audit   'iconv-lite': [ '0.4.24', '0.7.3' ],
+14 silly audit   inherits: [ '2.0.4' ],
+14 silly audit   'ipaddr.js': [ '1.9.1' ],
+14 silly audit   'is-property': [ '1.0.2' ],
+14 silly audit   jsonwebtoken: [ '9.0.3' ],
+14 silly audit   jwa: [ '2.0.1' ],
+14 silly audit   jws: [ '4.0.1' ],
+14 silly audit   'lodash.includes': [ '4.3.0' ],
+14 silly audit   'lodash.isboolean': [ '3.0.3' ],
+14 silly audit   'lodash.isinteger': [ '4.0.4' ],
+14 silly audit   'lodash.isnumber': [ '3.0.3' ],
+14 silly audit   'lodash.isplainobject': [ '4.0.6' ],
+14 silly audit   'lodash.isstring': [ '4.0.1' ],
+14 silly audit   'lodash.once': [ '4.1.1' ],
+14 silly audit   long: [ '5.3.2' ],
+14 silly audit   'lru.min': [ '1.1.5' ],
+14 silly audit   'math-intrinsics': [ '1.1.0' ],
+14 silly audit   'media-typer': [ '0.3.0' ],
+14 silly audit   'merge-descriptors': [ '1.0.3' ],
+14 silly audit   methods: [ '1.1.2' ],
+14 silly audit   mime: [ '1.6.0' ],
+14 silly audit   'mime-db': [ '1.52.0' ],
+14 silly audit   'mime-types': [ '2.1.35' ],
+14 silly audit   mysql2: [ '3.26.1' ],
+14 silly audit   negotiator: [ '0.6.3' ],
+14 silly audit   'object-assign': [ '4.1.1' ],
+14 silly audit   'object-inspect': [ '1.14.0' ],
+14 silly audit   'on-finished': [ '2.4.2' ],
+14 silly audit   parseurl: [ '1.3.3' ],
+14 silly audit   'path-to-regexp': [ '0.1.13' ],
+14 silly audit   'proxy-addr': [ '2.0.8' ],
+14 silly audit   qs: [ '6.16.2' ],
+14 silly audit   'range-parser': [ '1.2.1' ],
+14 silly audit   'raw-body': [ '2.5.3' ],
+14 silly audit   'safe-buffer': [ '5.2.1' ],
+14 silly audit   'safer-buffer': [ '2.1.2' ],
+14 silly audit   semver: [ '7.8.6' ],
+14 silly audit   send: [ '0.19.2' ],
+14 silly audit   'serve-static': [ '1.16.3' ],
+14 silly audit   setprototypeof: [ '1.2.0' ],
+14 silly audit   'side-channel': [ '1.1.1' ],
+14 silly audit   'side-channel-list': [ '1.0.1' ],
+14 silly audit   'side-channel-map': [ '1.0.1' ],
+14 silly audit   'side-channel-weakmap': [ '1.0.2' ],
+14 silly audit   'socket.io': [ '4.8.4' ],
+14 silly audit   'socket.io-adapter': [ '2.5.9' ],
+14 silly audit   'socket.io-parser': [ '4.2.7' ],
+14 silly audit   'sql-escaper': [ '1.10.3' ],
+14 silly audit   statuses: [ '2.0.2' ],
+14 silly audit   toidentifier: [ '1.0.1' ],
+14 silly audit   'type-is': [ '1.6.18' ],
+14 silly audit   'undici-types': [ '8.9.0' ],
+14 silly audit   unpipe: [ '1.0.0' ],
+14 silly audit   'utils-merge': [ '1.0.1' ],
+14 silly audit   vary: [ '1.1.2' ],
+14 silly audit   ws: [ '8.23.1' ]
+14 silly audit }
+15 http fetch POST 200 https://registry.npmjs.org/-/npm/v1/security/advisories/bulk 429ms
+16 silly audit report {}
+17 verbose cwd /home/container
+18 verbose os Linux 6.8.0-138-generic
+19 verbose node v24.22.2
+20 verbose npm  v12.2.1
+21 verbose exit 0
+22 info ok
