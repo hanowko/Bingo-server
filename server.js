@@ -211,6 +211,7 @@ async function getUserProfile(userId) {
        username,
        display_name AS displayName,
        bio,
+       is_verified AS isVerified,
        avatar_url AS avatarUrl,
        cover_url AS coverUrl,
        created_at AS createdAt

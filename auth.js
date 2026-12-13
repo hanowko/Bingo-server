@@ -431,7 +431,11 @@ async function verifyCode(
         id,
         code_hash,
         attempts,
-        expires_at
+        expires_at,
+        CASE
+          WHEN expires_at > NOW() THEN 1
+          ELSE 0
+        END AS is_valid
       FROM auth_verifications
       WHERE contact = ?
         ${hasUsername ? "AND username = ?" : ""}
@@ -478,9 +482,8 @@ async function verifyCode(
       };
     }
 
-    if (
-      new Date(row.expires_at).getTime() <= Date.now()
-    ) {
+    // Срок действия сравнивается по времени самой базы данных.
+    if (Number(row.is_valid) !== 1) {
       await connection.rollback();
 
       return {
@@ -782,7 +785,11 @@ function createAuthRouter(
              username,
              verified_at,
              consumed_at,
-             expires_at
+             expires_at,
+             CASE
+               WHEN expires_at > NOW() THEN 1
+               ELSE 0
+             END AS is_valid
            FROM auth_verifications
            WHERE id = ?
            LIMIT 1
@@ -796,7 +803,7 @@ function createAuthRouter(
           !challenge ||
           !challenge.verified_at ||
           challenge.consumed_at ||
-          new Date(challenge.expires_at).getTime() <= Date.now() ||
+          Number(challenge.is_valid) !== 1 ||
           challenge.contact !== proof.contact ||
           challenge.username !== proof.username
         ) {
@@ -1140,7 +1147,11 @@ function createAuthRouter(
              contact,
              verified_at,
              consumed_at,
-             expires_at
+             expires_at,
+             CASE
+               WHEN expires_at > NOW() THEN 1
+               ELSE 0
+             END AS is_valid
            FROM auth_verifications
            WHERE id = ?
              AND purpose = 'reset'
@@ -1155,8 +1166,8 @@ function createAuthRouter(
           !challenge ||
           !challenge.verified_at ||
           challenge.consumed_at ||
-          challenge.contact !== proof.contact ||
-          new Date(challenge.expires_at).getTime() <= Date.now()
+          Number(challenge.is_valid) !== 1 ||
+          challenge.contact !== proof.contact
         ) {
           await connection.rollback();
 
