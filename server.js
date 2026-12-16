@@ -1,3 +1,4 @@
+
 require("dotenv").config();
 
 const http = require("http");
@@ -21,13 +22,13 @@ const JWT_SECRET = process.env.JWT_SECRET;
 const UPLOAD_DIR = path.join(__dirname, "uploads");
 
 // Список ID разработчиков задаётся только на сервере.
-// Клиент не может самостоятельно включить себе этот статус.
 const DEVELOPER_USER_IDS = new Set(
   (process.env.DEVELOPER_USER_IDS || "")
     .split(",")
     .map((value) => value.trim())
     .filter((value) => /^\d+$/.test(value))
 );
+
 const DEVELOPER_USERNAMES = new Set(
   (process.env.DEVELOPER_USERNAMES || "")
     .split(",")
@@ -97,6 +98,7 @@ app.use(
 
 app.use(cors(corsConfig));
 app.use(express.json({ limit: "1mb" }));
+
 app.use(
   "/uploads",
   express.static(UPLOAD_DIR, {
@@ -106,6 +108,10 @@ app.use(
     immutable: true,
   })
 );
+
+// ============================================================
+// DATABASE
+// ============================================================
 
 async function initializeDatabase() {
   await pool.query(`
@@ -173,7 +179,6 @@ async function initializeDatabase() {
 }
 
 // Добавляем поля профиля и в уже существующую базу данных.
-// Проверка через INFORMATION_SCHEMA совместима с MySQL и MariaDB.
 async function ensureUserProfileSchema() {
   const columns = [
     ["bio", "TEXT NULL"],
@@ -204,6 +209,10 @@ function isDeveloper(userId, username) {
     DEVELOPER_USERNAMES.has(String(username || "").toLowerCase());
 }
 
+// ============================================================
+// USER PROFILES
+// ============================================================
+
 async function getUserProfile(userId) {
   const [rows] = await pool.execute(
     `SELECT
@@ -229,6 +238,7 @@ async function getUserProfile(userId) {
   };
 }
 
+// Проверка формата изображения по его сигнатуре.
 function detectImageType(buffer) {
   if (
     buffer.length >= 3 &&
@@ -265,16 +275,23 @@ async function removePreviousUpload(url) {
   }
 
   const filename = path.basename(url.split("?")[0]);
+
   if (!filename) return;
 
   try {
-    await fs.promises.unlink(path.join(UPLOAD_DIR, filename));
+    await fs.promises.unlink(
+      path.join(UPLOAD_DIR, filename)
+    );
   } catch (error) {
     if (error.code !== "ENOENT") {
       console.warn("[Bingo] Could not remove previous profile image.");
     }
   }
 }
+
+// ============================================================
+// AUTHENTICATION
+// ============================================================
 
 function makeToken(user) {
   return jwt.sign(
@@ -290,10 +307,7 @@ function makeToken(user) {
   );
 }
 
-// Кэш данных пользователя (версия сессии, ник, имя).
-// Убирает SELECT к БД на каждый HTTP-запрос и каждое
-// Socket.IO-подключение. Запись живёт AUTH_CACHE_TTL_MS
-// и сбрасывается при смене пароля и правке профиля.
+// Кэш данных пользователя.
 const AUTH_CACHE_TTL_MS = 30 * 1000;
 const AUTH_CACHE_MAX_ENTRIES = 5000;
 const authCache = new Map();
@@ -340,9 +354,7 @@ function invalidateAuthRecord(userId) {
   authCache.delete(String(userId));
 }
 
-// auth.js после сброса пароля вызывает io.in("user:ID").disconnectSockets().
-// Оборачиваем io, чтобы в этот момент сбрасывался и кэш пользователя,
-// при этом сам auth.js менять не нужно.
+// Сброс кэша при отключении пользователя после сброса пароля.
 const authIo = {
   in(room) {
     const match = /^user:(\d+)$/.exec(String(room));
@@ -355,13 +367,12 @@ const authIo = {
   },
 };
 
-// Передаём io в auth.js, чтобы после сброса пароля
-// сервер мог отключить действующие Socket.IO-соединения.
 app.use(
   "/api/auth",
   createAuthRouter(pool, JWT_SECRET, makeToken, authIo)
 );
 
+// Проверка JWT.
 async function auth(req, res, next) {
   const header = req.headers.authorization || "";
 
@@ -400,8 +411,6 @@ async function auth(req, res, next) {
       });
     }
 
-    // Поддержка ранее выданных JWT:
-    // если authVersion отсутствует, считаем его равным 0.
     const tokenVersion = Number(payload.authVersion ?? 0);
     const currentVersion = record.authVersion;
 
@@ -430,6 +439,10 @@ async function auth(req, res, next) {
   }
 }
 
+// ============================================================
+// CHAT HELPERS
+// ============================================================
+
 async function isMember(conversationId, userId, db = pool) {
   const id = Number(conversationId);
 
@@ -452,6 +465,10 @@ async function isMember(conversationId, userId, db = pool) {
 
   return rows.length > 0;
 }
+
+// ============================================================
+// BASIC ROUTES
+// ============================================================
 
 app.get("/", (_req, res) => {
   res.json({
@@ -489,7 +506,10 @@ app.post("/api/auth/register-legacy-disabled", (_req, res) => {
   });
 });
 
-// Текущий пользователь.
+// ============================================================
+// CURRENT USER PROFILE
+// ============================================================
+
 app.get("/api/users/me", auth, async (req, res, next) => {
   try {
     const user = await getUserProfile(req.user.id);
@@ -506,14 +526,17 @@ app.get("/api/users/me", auth, async (req, res, next) => {
   }
 });
 
-// Изменение публичных полей собственного профиля.
-// Поле isDeveloper намеренно не принимается от клиента.
+// Изменение собственного профиля.
 app.put("/api/users/me", auth, async (req, res, next) => {
   try {
     const username = String(req.body?.username || "")
       .trim()
       .toLowerCase();
-    const displayName = String(req.body?.displayName || "").trim();
+
+    const displayName = String(
+      req.body?.displayName || ""
+    ).trim();
+
     const bio = String(req.body?.bio || "").trim();
 
     if (!/^[a-z0-9_]{3,32}$/.test(username)) {
@@ -558,7 +581,6 @@ app.put("/api/users/me", auth, async (req, res, next) => {
       [username, displayName, bio || null, req.user.id]
     );
 
-    // Ник и имя попадают в сообщения, поэтому сбрасываем кэш.
     invalidateAuthRecord(req.user.id);
 
     const user = await getUserProfile(req.user.id);
@@ -581,8 +603,10 @@ app.put("/api/users/me", auth, async (req, res, next) => {
   }
 });
 
-// Загрузка аватара или обложки. Тело запроса — исходные байты изображения.
-// Допускаются только JPEG, PNG и WebP, максимум 4 МБ.
+// ============================================================
+// IMAGE UPLOAD
+// ============================================================
+
 app.put(
   "/api/users/me/images/:kind",
   auth,
@@ -607,7 +631,10 @@ app.put(
       }
 
       const imageType = detectImageType(req.body);
-      const declaredType = String(req.headers["content-type"] || "")
+
+      const declaredType = String(
+        req.headers["content-type"] || ""
+      )
         .split(";")[0]
         .trim()
         .toLowerCase();
@@ -618,14 +645,26 @@ app.put(
         });
       }
 
-      await fs.promises.mkdir(UPLOAD_DIR, { recursive: true });
+      await fs.promises.mkdir(UPLOAD_DIR, {
+        recursive: true,
+      });
 
-      const filename = `${req.user.id}-${kind}-${crypto.randomUUID()}.${imageType.extension}`;
+      const filename =
+        `${req.user.id}-${kind}-${crypto.randomUUID()}.${imageType.extension}`;
+
       const filePath = path.join(UPLOAD_DIR, filename);
-      const publicUrl = `/uploads/${filename}`;
-      const column = kind === "avatar" ? "avatar_url" : "cover_url";
 
-      await fs.promises.writeFile(filePath, req.body, { flag: "wx" });
+      const publicUrl = `/uploads/${filename}`;
+
+      const column = kind === "avatar"
+        ? "avatar_url"
+        : "cover_url";
+
+      await fs.promises.writeFile(
+        filePath,
+        req.body,
+        { flag: "wx" }
+      );
 
       try {
         const [previousRows] = await pool.execute(
@@ -638,6 +677,7 @@ app.put(
 
         if (!previousRows.length) {
           await fs.promises.unlink(filePath).catch(() => {});
+
           return res.status(404).json({
             error: "USER_NOT_FOUND",
           });
@@ -648,7 +688,9 @@ app.put(
           [publicUrl, req.user.id]
         );
 
-        await removePreviousUpload(previousRows[0].imageUrl);
+        await removePreviousUpload(
+          previousRows[0].imageUrl
+        );
       } catch (error) {
         await fs.promises.unlink(filePath).catch(() => {});
         throw error;
@@ -666,7 +708,53 @@ app.put(
   }
 );
 
-// Поиск пользователей для создания личного чата.
+// ============================================================
+// PUBLIC USER PROFILE
+// ============================================================
+
+// Просмотр профиля другого пользователя.
+// Возвращаем публичные данные, исключая пароль,
+// email и телефон.
+app.get("/api/users/:id", auth, async (req, res, next) => {
+  try {
+    const userId = Number(req.params.id);
+
+    if (!Number.isSafeInteger(userId) || userId <= 0) {
+      return res.status(400).json({
+        error: "INVALID_USER_ID",
+      });
+    }
+
+    const user = await getUserProfile(userId);
+
+    if (!user) {
+      return res.status(404).json({
+        error: "USER_NOT_FOUND",
+      });
+    }
+
+    return res.json({
+      user: {
+        id: user.id,
+        username: user.username,
+        displayName: user.displayName,
+        bio: user.bio,
+        isVerified: user.isVerified,
+        isDeveloper: user.isDeveloper,
+        avatarUrl: user.avatarUrl,
+        coverUrl: user.coverUrl,
+        createdAt: user.createdAt,
+      },
+    });
+  } catch (error) {
+    return next(error);
+  }
+});
+
+// ============================================================
+// USER SEARCH
+// ============================================================
+
 app.get("/api/users", auth, async (req, res, next) => {
   try {
     const q = String(req.query.q || "")
@@ -683,7 +771,8 @@ app.get("/api/users", auth, async (req, res, next) => {
       `SELECT
          id,
          username,
-         display_name AS displayName
+         display_name AS displayName,
+         avatar_url AS avatarUrl
        FROM users
        WHERE id <> ?
          AND (
@@ -707,7 +796,10 @@ app.get("/api/users", auth, async (req, res, next) => {
   }
 });
 
-// Создание личного диалога или получение уже существующего.
+// ============================================================
+// CREATE CONVERSATION
+// ============================================================
+
 app.post("/api/conversations", auth, async (req, res, next) => {
   const otherUserId = Number(req.body?.userId);
   const currentUserId = Number(req.user.id);
@@ -820,8 +912,11 @@ app.post("/api/conversations", auth, async (req, res, next) => {
   }
 });
 
-// Список диалогов с данными второго участника.
-// Именно эти поля использует ChatApiService.
+// ============================================================
+// CONVERSATIONS LIST
+// ============================================================
+
+// Список диалогов с фотографиями собеседников.
 app.get("/api/conversations", auth, async (req, res, next) => {
   try {
     const [rows] = await pool.execute(
@@ -834,7 +929,8 @@ app.get("/api/conversations", auth, async (req, res, next) => {
 
          peer_member.user_id AS peerUserId,
          peer_user.username AS peerUsername,
-         peer_user.display_name AS peerDisplayName
+         peer_user.display_name AS peerDisplayName,
+         peer_user.avatar_url AS peerAvatarUrl
 
        FROM conversation_members cm
 
@@ -870,7 +966,10 @@ app.get("/api/conversations", auth, async (req, res, next) => {
   }
 });
 
-// История сообщений.
+// ============================================================
+// MESSAGE HISTORY
+// ============================================================
+
 app.get(
   "/api/conversations/:id/messages",
   auth,
@@ -900,8 +999,6 @@ app.get(
         });
       }
 
-      // Членство проверяется прямо в запросе истории (один запрос
-      // вместо двух). Отдельная проверка нужна, только если ответ пуст.
       const [rows] = await pool.execute(
         `SELECT
            m.id,
@@ -954,6 +1051,10 @@ app.get(
   }
 );
 
+// ============================================================
+// SAVE MESSAGE
+// ============================================================
+
 async function saveMessage(
   userId,
   conversationId,
@@ -990,7 +1091,6 @@ async function saveMessage(
     );
   }
 
-  // Ник и имя отправителя берём из кэша (обычно без запроса к БД).
   const sender = await getAuthRecord(userId);
 
   if (!sender) {
@@ -1000,8 +1100,6 @@ async function saveMessage(
     );
   }
 
-  // Проверка членства и вставка сообщения — одним запросом.
-  // Если пользователь не участник диалога, строка не вставится.
   const [result] = await pool.query(
     `INSERT INTO messages
        (conversation_id, sender_id, body)
@@ -1025,7 +1123,6 @@ async function saveMessage(
     );
   }
 
-  // Повторный SELECT не нужен: id выдала БД, остальное известно.
   const saved = {
     id: result.insertId,
     conversationId: normalizedConversationId,
@@ -1046,7 +1143,10 @@ async function saveMessage(
   return saved;
 }
 
-// Отправка сообщения через REST.
+// ============================================================
+// SEND MESSAGE
+// ============================================================
+
 app.post(
   "/api/conversations/:id/messages",
   auth,
@@ -1067,8 +1167,10 @@ app.post(
   }
 );
 
-// Проверка JWT и актуальной версии пользователя
-// при каждом новом Socket.IO-подключении.
+// ============================================================
+// SOCKET.IO AUTHENTICATION
+// ============================================================
+
 io.use(async (socket, next) => {
   const token = socket.handshake.auth?.token;
 
@@ -1119,11 +1221,14 @@ io.use(async (socket, next) => {
   }
 });
 
+// ============================================================
+// SOCKET.IO CONNECTION
+// ============================================================
+
 io.on("connection", (socket) => {
-  // Комната пользователя нужна для отключения всех
-  // его активных соединений после сброса пароля.
   socket.join(`user:${socket.user.id}`);
 
+  // Вступление в комнату диалога.
   socket.on("conversation:join", async (data, callback) => {
     try {
       const conversationId = Number(data?.conversationId);
@@ -1159,6 +1264,7 @@ io.on("connection", (socket) => {
     }
   });
 
+  // Отправка сообщения через Socket.IO.
   socket.on("message:send", async (data, callback) => {
     try {
       const message = await saveMessage(
@@ -1184,7 +1290,10 @@ io.on("connection", (socket) => {
   });
 });
 
-// Единый обработчик ошибок Express.
+// ============================================================
+// ERROR HANDLER
+// ============================================================
+
 app.use((error, _req, res, _next) => {
   if (res.headersSent) return;
 
@@ -1202,11 +1311,18 @@ app.use((error, _req, res, _next) => {
   });
 });
 
+// ============================================================
+// START SERVER
+// ============================================================
+
 async function start() {
   await initializeDatabase();
   await ensureAuthSchema(pool);
   await ensureUserProfileSchema();
-  await fs.promises.mkdir(UPLOAD_DIR, { recursive: true });
+
+  await fs.promises.mkdir(UPLOAD_DIR, {
+    recursive: true,
+  });
 
   server.listen(PORT, HOST, () => {
     console.log(`[Bingo] Server started on ${HOST}:${PORT}`);
@@ -1223,6 +1339,10 @@ start().catch((error) => {
 
   process.exit(1);
 });
+
+// ============================================================
+// SHUTDOWN
+// ============================================================
 
 async function shutdown(signal) {
   console.log(`[Bingo] ${signal}: shutting down`);
