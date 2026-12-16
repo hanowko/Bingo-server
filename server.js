@@ -290,11 +290,76 @@ function makeToken(user) {
   );
 }
 
+// Кэш данных пользователя (версия сессии, ник, имя).
+// Убирает SELECT к БД на каждый HTTP-запрос и каждое
+// Socket.IO-подключение. Запись живёт AUTH_CACHE_TTL_MS
+// и сбрасывается при смене пароля и правке профиля.
+const AUTH_CACHE_TTL_MS = 30 * 1000;
+const AUTH_CACHE_MAX_ENTRIES = 5000;
+const authCache = new Map();
+
+async function getAuthRecord(userId) {
+  const key = String(userId);
+  const now = Date.now();
+  const cached = authCache.get(key);
+
+  if (cached && cached.expiresAt > now) {
+    return cached;
+  }
+
+  const [rows] = await pool.execute(
+    `SELECT auth_version, username, display_name
+     FROM users
+     WHERE id = ?
+     LIMIT 1`,
+    [userId]
+  );
+
+  if (!rows.length) {
+    authCache.delete(key);
+    return null;
+  }
+
+  if (authCache.size >= AUTH_CACHE_MAX_ENTRIES) {
+    authCache.clear();
+  }
+
+  const record = {
+    authVersion: Number(rows[0].auth_version ?? 0),
+    username: rows[0].username,
+    displayName: rows[0].display_name,
+    expiresAt: now + AUTH_CACHE_TTL_MS,
+  };
+
+  authCache.set(key, record);
+
+  return record;
+}
+
+function invalidateAuthRecord(userId) {
+  authCache.delete(String(userId));
+}
+
+// auth.js после сброса пароля вызывает io.in("user:ID").disconnectSockets().
+// Оборачиваем io, чтобы в этот момент сбрасывался и кэш пользователя,
+// при этом сам auth.js менять не нужно.
+const authIo = {
+  in(room) {
+    const match = /^user:(\d+)$/.exec(String(room));
+
+    if (match) {
+      invalidateAuthRecord(match[1]);
+    }
+
+    return io.in(room);
+  },
+};
+
 // Передаём io в auth.js, чтобы после сброса пароля
 // сервер мог отключить действующие Socket.IO-соединения.
 app.use(
   "/api/auth",
-  createAuthRouter(pool, JWT_SECRET, makeToken, io)
+  createAuthRouter(pool, JWT_SECRET, makeToken, authIo)
 );
 
 async function auth(req, res, next) {
@@ -327,12 +392,9 @@ async function auth(req, res, next) {
   }
 
   try {
-    const [rows] = await pool.execute(
-      "SELECT auth_version FROM users WHERE id = ? LIMIT 1",
-      [payload.id]
-    );
+    const record = await getAuthRecord(payload.id);
 
-    if (!rows.length) {
+    if (!record) {
       return res.status(401).json({
         error: "SESSION_REVOKED",
       });
@@ -341,7 +403,7 @@ async function auth(req, res, next) {
     // Поддержка ранее выданных JWT:
     // если authVersion отсутствует, считаем его равным 0.
     const tokenVersion = Number(payload.authVersion ?? 0);
-    const currentVersion = Number(rows[0].auth_version ?? 0);
+    const currentVersion = record.authVersion;
 
     if (
       !Number.isSafeInteger(tokenVersion) ||
@@ -495,6 +557,9 @@ app.put("/api/users/me", auth, async (req, res, next) => {
        WHERE id = ?`,
       [username, displayName, bio || null, req.user.id]
     );
+
+    // Ник и имя попадают в сообщения, поэтому сбрасываем кэш.
+    invalidateAuthRecord(req.user.id);
 
     const user = await getUserProfile(req.user.id);
 
@@ -764,30 +829,24 @@ app.get("/api/conversations", auth, async (req, res, next) => {
          c.id AS conversationId,
          c.created_at AS createdAt,
 
-         (
-           SELECT m.body
-           FROM messages m
-           WHERE m.conversation_id = c.id
-           ORDER BY m.id DESC
-           LIMIT 1
-         ) AS lastMessage,
-
-         (
-           SELECT m.created_at
-           FROM messages m
-           WHERE m.conversation_id = c.id
-           ORDER BY m.id DESC
-           LIMIT 1
-         ) AS lastMessageAt,
+         last_message.body AS lastMessage,
+         last_message.created_at AS lastMessageAt,
 
          peer_member.user_id AS peerUserId,
          peer_user.username AS peerUsername,
          peer_user.display_name AS peerDisplayName
 
-       FROM conversations c
+       FROM conversation_members cm
 
-       JOIN conversation_members cm
-         ON cm.conversation_id = c.id
+       JOIN conversations c
+         ON c.id = cm.conversation_id
+
+       LEFT JOIN messages last_message
+         ON last_message.id = (
+           SELECT MAX(m.id)
+           FROM messages m
+           WHERE m.conversation_id = c.id
+         )
 
        LEFT JOIN conversation_members peer_member
          ON peer_member.conversation_id = c.id
@@ -799,7 +858,7 @@ app.get("/api/conversations", auth, async (req, res, next) => {
        WHERE cm.user_id = ?
 
        ORDER BY
-         COALESCE(lastMessageAt, c.created_at) DESC`,
+         COALESCE(last_message.created_at, c.created_at) DESC`,
       [req.user.id]
     );
 
@@ -841,12 +900,8 @@ app.get(
         });
       }
 
-      if (!(await isMember(conversationId, req.user.id))) {
-        return res.status(403).json({
-          error: "NOT_A_MEMBER",
-        });
-      }
-
+      // Членство проверяется прямо в запросе истории (один запрос
+      // вместо двух). Отдельная проверка нужна, только если ответ пуст.
       const [rows] = await pool.execute(
         `SELECT
            m.id,
@@ -864,14 +919,31 @@ app.get(
 
          WHERE m.conversation_id = ?
            AND m.id < ?
+           AND EXISTS (
+             SELECT 1
+             FROM conversation_members cm
+             WHERE cm.conversation_id = ?
+               AND cm.user_id = ?
+           )
 
          ORDER BY m.id DESC
          LIMIT 50`,
         [
           conversationId,
           before,
+          conversationId,
+          req.user.id,
         ]
       );
+
+      if (
+        !rows.length &&
+        !(await isMember(conversationId, req.user.id))
+      ) {
+        return res.status(403).json({
+          error: "NOT_A_MEMBER",
+        });
+      }
 
       return res.json({
         messages: rows.reverse(),
@@ -918,51 +990,51 @@ async function saveMessage(
     );
   }
 
-  if (
-    !(await isMember(normalizedConversationId, userId))
-  ) {
+  // Ник и имя отправителя берём из кэша (обычно без запроса к БД).
+  const sender = await getAuthRecord(userId);
+
+  if (!sender) {
     throw Object.assign(
       new Error("NOT_A_MEMBER"),
       { status: 403 }
     );
   }
 
-  const [result] = await pool.execute(
+  // Проверка членства и вставка сообщения — одним запросом.
+  // Если пользователь не участник диалога, строка не вставится.
+  const [result] = await pool.query(
     `INSERT INTO messages
        (conversation_id, sender_id, body)
-     VALUES (?, ?, ?)`,
+     SELECT ?, ?, ?
+     FROM conversation_members
+     WHERE conversation_id = ?
+       AND user_id = ?`,
     [
       normalizedConversationId,
       userId,
       message,
+      normalizedConversationId,
+      userId,
     ]
   );
 
-  const [rows] = await pool.execute(
-    `SELECT
-       m.id,
-       m.conversation_id AS conversationId,
-       m.sender_id AS senderId,
-       u.username AS senderUsername,
-       u.display_name AS senderDisplayName,
-       m.body,
-       m.created_at AS createdAt
-
-     FROM messages m
-
-     JOIN users u
-       ON u.id = m.sender_id
-
-     WHERE m.id = ?
-     LIMIT 1`,
-    [result.insertId]
-  );
-
-  if (!rows.length) {
-    throw new Error("MESSAGE_INSERT_READBACK_FAILED");
+  if (!result.affectedRows) {
+    throw Object.assign(
+      new Error("NOT_A_MEMBER"),
+      { status: 403 }
+    );
   }
 
-  const saved = rows[0];
+  // Повторный SELECT не нужен: id выдала БД, остальное известно.
+  const saved = {
+    id: result.insertId,
+    conversationId: normalizedConversationId,
+    senderId: Number(userId),
+    senderUsername: sender.username,
+    senderDisplayName: sender.displayName,
+    body: message,
+    createdAt: new Date(),
+  };
 
   io.to(
     `conversation:${normalizedConversationId}`
@@ -1017,17 +1089,14 @@ io.use(async (socket, next) => {
   }
 
   try {
-    const [rows] = await pool.execute(
-      "SELECT auth_version FROM users WHERE id = ? LIMIT 1",
-      [payload.id]
-    );
+    const record = await getAuthRecord(payload.id);
 
-    if (!rows.length) {
+    if (!record) {
       return next(new Error("SESSION_REVOKED"));
     }
 
     const tokenVersion = Number(payload.authVersion ?? 0);
-    const currentVersion = Number(rows[0].auth_version ?? 0);
+    const currentVersion = record.authVersion;
 
     if (
       !Number.isSafeInteger(tokenVersion) ||
