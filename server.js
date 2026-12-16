@@ -1,4 +1,3 @@
-
 require("dotenv").config();
 
 const http = require("http");
@@ -13,6 +12,7 @@ const mysql = require("mysql2/promise");
 const { Server } = require("socket.io");
 const { createAuthRouter, ensureAuthSchema } = require("./auth");
 
+const social = require("./social");
 const app = express();
 const server = http.createServer(app);
 
@@ -26,14 +26,14 @@ const DEVELOPER_USER_IDS = new Set(
   (process.env.DEVELOPER_USER_IDS || "")
     .split(",")
     .map((value) => value.trim())
-    .filter((value) => /^\d+$/.test(value))
+    .filter((value) => /^\d+$/.test(value)),
 );
 
 const DEVELOPER_USERNAMES = new Set(
   (process.env.DEVELOPER_USERNAMES || "")
     .split(",")
     .map((value) => value.trim().toLowerCase())
-    .filter(Boolean)
+    .filter(Boolean),
 );
 
 const corsOrigins = (process.env.CORS_ORIGINS || "*")
@@ -79,7 +79,7 @@ const pool = mysql.createPool({
   password: process.env.DB_PASSWORD,
   waitForConnections: true,
   connectionLimit: Number(process.env.DB_CONNECTION_LIMIT || 5),
-  queueLimit: 0,
+  queueLimit: Number(process.env.DB_QUEUE_LIMIT || 250),
   connectTimeout: 10000,
   charset: "utf8mb4",
 });
@@ -93,7 +93,7 @@ app.use(
     crossOriginResourcePolicy: {
       policy: "cross-origin",
     },
-  })
+  }),
 );
 
 app.use(cors(corsConfig));
@@ -106,7 +106,7 @@ app.use(
     index: false,
     maxAge: "7d",
     immutable: true,
-  })
+  }),
 );
 
 // ============================================================
@@ -193,27 +193,27 @@ async function ensureUserProfileSchema() {
        WHERE TABLE_SCHEMA = DATABASE()
          AND TABLE_NAME = 'users'
          AND COLUMN_NAME = ?`,
-      [name]
+      [name],
     );
 
     if (!found.length) {
-      await pool.query(
-        `ALTER TABLE users ADD COLUMN ${name} ${definition}`
-      );
+      await pool.query(`ALTER TABLE users ADD COLUMN ${name} ${definition}`);
     }
   }
 }
 
 function isDeveloper(userId, username) {
-  return DEVELOPER_USER_IDS.has(String(userId)) ||
-    DEVELOPER_USERNAMES.has(String(username || "").toLowerCase());
+  return (
+    DEVELOPER_USER_IDS.has(String(userId)) ||
+    DEVELOPER_USERNAMES.has(String(username || "").toLowerCase())
+  );
 }
 
 // ============================================================
 // USER PROFILES
 // ============================================================
 
-async function getUserProfile(userId) {
+async function getUserProfile(userId, viewer = userId) {
   const [rows] = await pool.execute(
     `SELECT
        id,
@@ -227,13 +227,15 @@ async function getUserProfile(userId) {
      FROM users
      WHERE id = ?
      LIMIT 1`,
-    [userId]
+    [userId],
   );
 
   if (!rows.length) return null;
 
   return {
     ...rows[0],
+    ...(await social.stats(pool, userId, viewer)),
+    isVerified: Number(rows[0].isVerified) === 1,
     isDeveloper: isDeveloper(rows[0].id, rows[0].username),
   };
 }
@@ -251,9 +253,9 @@ function detectImageType(buffer) {
 
   if (
     buffer.length >= 8 &&
-    buffer.subarray(0, 8).equals(
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    )
+    buffer
+      .subarray(0, 8)
+      .equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
   ) {
     return { extension: "png", mimeType: "image/png" };
   }
@@ -279,9 +281,7 @@ async function removePreviousUpload(url) {
   if (!filename) return;
 
   try {
-    await fs.promises.unlink(
-      path.join(UPLOAD_DIR, filename)
-    );
+    await fs.promises.unlink(path.join(UPLOAD_DIR, filename));
   } catch (error) {
     if (error.code !== "ENOENT") {
       console.warn("[Bingo] Could not remove previous profile image.");
@@ -303,7 +303,7 @@ function makeToken(user) {
     JWT_SECRET,
     {
       expiresIn: "30d",
-    }
+    },
   );
 }
 
@@ -318,6 +318,8 @@ async function getAuthRecord(userId) {
   const cached = authCache.get(key);
 
   if (cached && cached.expiresAt > now) {
+    authCache.delete(key);
+    authCache.set(key, cached);
     return cached;
   }
 
@@ -326,7 +328,7 @@ async function getAuthRecord(userId) {
      FROM users
      WHERE id = ?
      LIMIT 1`,
-    [userId]
+    [userId],
   );
 
   if (!rows.length) {
@@ -335,7 +337,7 @@ async function getAuthRecord(userId) {
   }
 
   if (authCache.size >= AUTH_CACHE_MAX_ENTRIES) {
-    authCache.clear();
+    authCache.delete(authCache.keys().next().value);
   }
 
   const record = {
@@ -367,18 +369,13 @@ const authIo = {
   },
 };
 
-app.use(
-  "/api/auth",
-  createAuthRouter(pool, JWT_SECRET, makeToken, authIo)
-);
+app.use("/api/auth", createAuthRouter(pool, JWT_SECRET, makeToken, authIo));
 
 // Проверка JWT.
 async function auth(req, res, next) {
   const header = req.headers.authorization || "";
 
-  const token = header.startsWith("Bearer ")
-    ? header.slice(7).trim()
-    : "";
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
 
   if (!token) {
     return res.status(401).json({
@@ -430,7 +427,7 @@ async function auth(req, res, next) {
   } catch (error) {
     console.error(
       "[Bingo] Auth database check failed:",
-      error.code || error.message
+      error.code || error.message,
     );
 
     return res.status(503).json({
@@ -446,11 +443,7 @@ async function auth(req, res, next) {
 async function isMember(conversationId, userId, db = pool) {
   const id = Number(conversationId);
 
-  if (
-    !Number.isSafeInteger(id) ||
-    id <= 0 ||
-    !userId
-  ) {
+  if (!Number.isSafeInteger(id) || id <= 0 || !userId) {
     return false;
   }
 
@@ -460,7 +453,7 @@ async function isMember(conversationId, userId, db = pool) {
      WHERE conversation_id = ?
        AND user_id = ?
      LIMIT 1`,
-    [id, userId]
+    [id, userId],
   );
 
   return rows.length > 0;
@@ -533,9 +526,7 @@ app.put("/api/users/me", auth, async (req, res, next) => {
       .trim()
       .toLowerCase();
 
-    const displayName = String(
-      req.body?.displayName || ""
-    ).trim();
+    const displayName = String(req.body?.displayName || "").trim();
 
     const bio = String(req.body?.bio || "").trim();
 
@@ -563,7 +554,7 @@ app.put("/api/users/me", auth, async (req, res, next) => {
        WHERE username = ?
          AND id <> ?
        LIMIT 1`,
-      [username, req.user.id]
+      [username, req.user.id],
     );
 
     if (existing.length) {
@@ -578,7 +569,7 @@ app.put("/api/users/me", auth, async (req, res, next) => {
            display_name = ?,
            bio = ?
        WHERE id = ?`,
-      [username, displayName, bio || null, req.user.id]
+      [username, displayName, bio || null, req.user.id],
     );
 
     invalidateAuthRecord(req.user.id);
@@ -632,9 +623,7 @@ app.put(
 
       const imageType = detectImageType(req.body);
 
-      const declaredType = String(
-        req.headers["content-type"] || ""
-      )
+      const declaredType = String(req.headers["content-type"] || "")
         .split(";")[0]
         .trim()
         .toLowerCase();
@@ -649,22 +638,15 @@ app.put(
         recursive: true,
       });
 
-      const filename =
-        `${req.user.id}-${kind}-${crypto.randomUUID()}.${imageType.extension}`;
+      const filename = `${req.user.id}-${kind}-${crypto.randomUUID()}.${imageType.extension}`;
 
       const filePath = path.join(UPLOAD_DIR, filename);
 
       const publicUrl = `/uploads/${filename}`;
 
-      const column = kind === "avatar"
-        ? "avatar_url"
-        : "cover_url";
+      const column = kind === "avatar" ? "avatar_url" : "cover_url";
 
-      await fs.promises.writeFile(
-        filePath,
-        req.body,
-        { flag: "wx" }
-      );
+      await fs.promises.writeFile(filePath, req.body, { flag: "wx" });
 
       try {
         const [previousRows] = await pool.execute(
@@ -672,7 +654,7 @@ app.put(
            FROM users
            WHERE id = ?
            LIMIT 1`,
-          [req.user.id]
+          [req.user.id],
         );
 
         if (!previousRows.length) {
@@ -683,14 +665,12 @@ app.put(
           });
         }
 
-        await pool.execute(
-          `UPDATE users SET ${column} = ? WHERE id = ?`,
-          [publicUrl, req.user.id]
-        );
+        await pool.execute(`UPDATE users SET ${column} = ? WHERE id = ?`, [
+          publicUrl,
+          req.user.id,
+        ]);
 
-        await removePreviousUpload(
-          previousRows[0].imageUrl
-        );
+        await removePreviousUpload(previousRows[0].imageUrl);
       } catch (error) {
         await fs.promises.unlink(filePath).catch(() => {});
         throw error;
@@ -705,7 +685,7 @@ app.put(
     } catch (error) {
       return next(error);
     }
-  }
+  },
 );
 
 // ============================================================
@@ -725,7 +705,7 @@ app.get("/api/users/:id", auth, async (req, res, next) => {
       });
     }
 
-    const user = await getUserProfile(userId);
+    const user = await getUserProfile(userId, req.user.id);
 
     if (!user) {
       return res.status(404).json({
@@ -733,19 +713,7 @@ app.get("/api/users/:id", auth, async (req, res, next) => {
       });
     }
 
-    return res.json({
-      user: {
-        id: user.id,
-        username: user.username,
-        displayName: user.displayName,
-        bio: user.bio,
-        isVerified: user.isVerified,
-        isDeveloper: user.isDeveloper,
-        avatarUrl: user.avatarUrl,
-        coverUrl: user.coverUrl,
-        createdAt: user.createdAt,
-      },
-    });
+    return res.json({ user });
   } catch (error) {
     return next(error);
   }
@@ -767,27 +735,21 @@ app.get("/api/users", auth, async (req, res, next) => {
       });
     }
 
+    const escaped = q.replace(/[!%_]/g, (c) => "!" + c);
+    const select =
+      "SELECT id, username, display_name AS displayName, avatar_url AS avatarUrl FROM users WHERE id<>? AND ";
     const [rows] = await pool.execute(
-      `SELECT
-         id,
-         username,
-         display_name AS displayName,
-         avatar_url AS avatarUrl
-       FROM users
-       WHERE id <> ?
-         AND (
-           username LIKE ?
-           OR display_name LIKE ?
-         )
-       ORDER BY username
-       LIMIT 50`,
-      [
-        req.user.id,
-        `%${q}%`,
-        `%${q}%`,
-      ]
+      select + "username LIKE ? ESCAPE '!' ORDER BY username LIMIT 50",
+      [req.user.id, escaped + "%"],
     );
-
+    if (rows.length < 50) {
+      const [more] = await pool.execute(
+        select +
+          "username NOT LIKE ? ESCAPE '!' AND (username LIKE ? ESCAPE '!' OR display_name LIKE ? ESCAPE '!') ORDER BY username LIMIT 50",
+        [req.user.id, escaped + "%", "%" + escaped + "%", "%" + escaped + "%"],
+      );
+      rows.push(...more.slice(0, 50 - rows.length));
+    }
     return res.json({
       users: rows,
     });
@@ -823,10 +785,7 @@ app.post("/api/conversations", auth, async (req, res, next) => {
 
     const [users] = await conn.execute(
       "SELECT id FROM users WHERE id IN (?, ?)",
-      [
-        currentUserId,
-        otherUserId,
-      ]
+      [currentUserId, otherUserId],
     );
 
     if (users.length !== 2) {
@@ -837,60 +796,45 @@ app.post("/api/conversations", auth, async (req, res, next) => {
       });
     }
 
-    const [existing] = await conn.execute(
-      `SELECT c.id
-       FROM conversations c
-
-       JOIN conversation_members a
-         ON a.conversation_id = c.id
-        AND a.user_id = ?
-
-       JOIN conversation_members b
-         ON b.conversation_id = c.id
-        AND b.user_id = ?
-
-       WHERE (
-         SELECT COUNT(*)
-         FROM conversation_members x
-         WHERE x.conversation_id = c.id
-       ) = 2
-
-       LIMIT 1`,
-      [
-        currentUserId,
-        otherUserId,
-      ]
-    );
-
-    if (existing.length) {
+    const keys = [
+      Math.min(currentUserId, otherUserId),
+      Math.max(currentUserId, otherUserId),
+    ];
+    const lookup = "SELECT chat AS id FROM direct_pairs WHERE lo=? AND hi=?";
+    const [[existing]] = await conn.execute(lookup, keys);
+    if (existing) {
       await conn.commit();
-
-      return res.json({
-        conversationId: existing[0].id,
-        existing: true,
-      });
+      return res.json({ conversationId: existing.id, existing: true });
     }
-
     const [created] = await conn.execute(
-      "INSERT INTO conversations () VALUES ()"
+      "INSERT INTO conversations () VALUES ()",
     );
-
+    try {
+      await conn.execute("INSERT INTO direct_pairs VALUES (?,?,?)", [
+        ...keys,
+        created.insertId,
+      ]);
+    } catch (e) {
+      if (e.code !== "ER_DUP_ENTRY") throw e;
+      await conn.rollback();
+      const [[winner]] = await conn.execute(lookup, keys);
+      if (!winner) throw e;
+      return res.json({ conversationId: winner.id, existing: true });
+    }
     await conn.execute(
       `INSERT INTO conversation_members
          (conversation_id, user_id)
        VALUES
          (?, ?),
          (?, ?)`,
-      [
-        created.insertId,
-        currentUserId,
-        created.insertId,
-        otherUserId,
-      ]
+      [created.insertId, currentUserId, created.insertId, otherUserId],
     );
 
     await conn.commit();
 
+    io.to("user:" + otherUserId).emit("conversation:new", {
+      conversationId: created.insertId,
+    });
     return res.status(201).json({
       conversationId: created.insertId,
       existing: false,
@@ -924,7 +868,7 @@ app.get("/api/conversations", auth, async (req, res, next) => {
          c.id AS conversationId,
          c.created_at AS createdAt,
 
-         last_message.body AS lastMessage,
+         last_message.id AS lastId, last_message.body AS lastMessage,
          last_message.created_at AS lastMessageAt,
 
          peer_member.user_id AS peerUserId,
@@ -939,9 +883,9 @@ app.get("/api/conversations", auth, async (req, res, next) => {
 
        LEFT JOIN messages last_message
          ON last_message.id = (
-           SELECT MAX(m.id)
+           SELECT m.id
            FROM messages m
-           WHERE m.conversation_id = c.id
+           WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1
          )
 
        LEFT JOIN conversation_members peer_member
@@ -952,10 +896,10 @@ app.get("/api/conversations", auth, async (req, res, next) => {
          ON peer_user.id = peer_member.user_id
 
        WHERE cm.user_id = ?
-
+         AND NOT EXISTS (SELECT 1 FROM chat_aliases a WHERE a.old_id=c.id)
        ORDER BY
-         COALESCE(last_message.created_at, c.created_at) DESC`,
-      [req.user.id]
+         COALESCE(last_message.created_at, c.created_at) DESC, last_message.id DESC, c.id DESC`,
+      [req.user.id],
     );
 
     return res.json({
@@ -970,176 +914,162 @@ app.get("/api/conversations", auth, async (req, res, next) => {
 // MESSAGE HISTORY
 // ============================================================
 
-app.get(
-  "/api/conversations/:id/messages",
-  auth,
-  async (req, res, next) => {
-    try {
-      const conversationId = Number(req.params.id);
+social.mount(app, pool, auth);
 
-      const before = req.query.before == null
-        ? Number.MAX_SAFE_INTEGER
-        : Number(req.query.before);
+async function canonical(id) {
+  if (!Number.isSafeInteger(id) || id < 1) return id;
+  const [[alias]] = await pool.execute(
+    "SELECT chat FROM chat_aliases WHERE old_id=?",
+    [id],
+  );
+  return alias?.chat || id;
+}
 
-      if (
-        !Number.isSafeInteger(conversationId) ||
-        conversationId <= 0
-      ) {
-        return res.status(400).json({
-          error: "INVALID_CONVERSATION_ID",
-        });
-      }
-
-      if (
-        !Number.isSafeInteger(before) ||
-        before <= 0
-      ) {
-        return res.status(400).json({
-          error: "INVALID_MESSAGE_CURSOR",
-        });
-      }
-
-      const [rows] = await pool.execute(
-        `SELECT
-           m.id,
-           m.conversation_id AS conversationId,
-           m.sender_id AS senderId,
-           u.username AS senderUsername,
-           u.display_name AS senderDisplayName,
-           m.body,
-           m.created_at AS createdAt
-
-         FROM messages m
-
-         JOIN users u
-           ON u.id = m.sender_id
-
-         WHERE m.conversation_id = ?
-           AND m.id < ?
-           AND EXISTS (
-             SELECT 1
-             FROM conversation_members cm
-             WHERE cm.conversation_id = ?
-               AND cm.user_id = ?
-           )
-
-         ORDER BY m.id DESC
-         LIMIT 50`,
-        [
-          conversationId,
-          before,
-          conversationId,
-          req.user.id,
-        ]
-      );
-
-      if (
-        !rows.length &&
-        !(await isMember(conversationId, req.user.id))
-      ) {
-        return res.status(403).json({
-          error: "NOT_A_MEMBER",
-        });
-      }
-
-      return res.json({
-        messages: rows.reverse(),
-      });
-    } catch (error) {
-      return next(error);
-    }
+app.get("/api/conversations/:id/messages", auth, async (req, res, next) => {
+  try {
+    const id = await canonical(Number(req.params.id));
+    const forward = req.query.after != null;
+    const cursor = Number(
+      forward ? req.query.after : (req.query.before ?? Number.MAX_SAFE_INTEGER),
+    );
+    if (!Number.isSafeInteger(id) || id <= 0)
+      return res.status(400).json({ error: "INVALID_CONVERSATION_ID" });
+    if (
+      !Number.isSafeInteger(cursor) ||
+      cursor < (forward ? 0 : 1) ||
+      (forward && req.query.before != null)
+    )
+      return res.status(400).json({ error: "INVALID_MESSAGE_CURSOR" });
+    if (!(await isMember(id, req.user.id)))
+      return res.status(403).json({ error: "NOT_A_MEMBER" });
+    const [messages] = await pool.execute(
+      `SELECT m.id, m.conversation_id AS conversationId,
+      m.sender_id AS senderId,u.username AS senderUsername,u.display_name AS senderDisplayName,
+      m.body,m.created_at AS createdAt,m.reply_to AS replyTo,r.body AS quote
+      FROM messages m JOIN users u ON u.id=m.sender_id
+      LEFT JOIN messages r ON r.id=m.reply_to AND r.conversation_id=m.conversation_id
+      WHERE m.conversation_id=? AND m.id ${forward ? ">" : "<"} ?
+      ORDER BY m.id ${forward ? "ASC" : "DESC"} LIMIT 50`,
+      [id, cursor],
+    );
+    const [[peer]] = await pool.execute(
+      "SELECT MAX(last_id) AS seen FROM chat_reads WHERE chat=? AND reader<>?",
+      [id, req.user.id],
+    );
+    res.json({
+      messages: forward ? messages : messages.reverse(),
+      seen: peer.seen || 0,
+    });
+  } catch (e) {
+    next(e);
   }
-);
+});
 
-// ============================================================
+async function recipients(id) {
+  const [members] = await pool.execute(
+    "SELECT user_id FROM conversation_members WHERE conversation_id=?",
+    [id],
+  );
+  return members.map((row) => "user:" + row.user_id);
+}
+
+app.put("/api/conversations/:id/read", auth, async (req, res, next) => {
+  try {
+    const id = await canonical(Number(req.params.id)),
+      last = Number(req.body?.lastId);
+    if (
+      !Number.isSafeInteger(last) ||
+      last <= 0 ||
+      !(await isMember(id, req.user.id))
+    )
+      return res.status(400).json({ error: "INVALID_MESSAGE_CURSOR" });
+    const [result] = await pool.execute(
+      `INSERT INTO chat_reads(chat,reader,last_id)
+      SELECT ?,?,id FROM messages WHERE conversation_id=? AND id=?
+      ON DUPLICATE KEY UPDATE last_id=GREATEST(last_id,VALUES(last_id))`,
+      [id, req.user.id, id, last],
+    );
+    if (result.affectedRows)
+      io.to(await recipients(id)).emit("message:read", {
+        conversationId: id,
+        userId: req.user.id,
+        lastId: last,
+      });
+    res.json({ ok: true });
+  } catch (e) {
+    next(e);
+  }
+});
+
 // SAVE MESSAGE
 // ============================================================
 
-async function saveMessage(
-  userId,
-  conversationId,
-  body
-) {
-  const normalizedConversationId = Number(conversationId);
+async function saveMessage(userId, conversationId, body, options = {}) {
+  const normalizedConversationId = await canonical(Number(conversationId));
 
   if (
     !Number.isSafeInteger(normalizedConversationId) ||
     normalizedConversationId <= 0
   ) {
-    throw Object.assign(
-      new Error("INVALID_CONVERSATION_ID"),
-      { status: 400 }
-    );
+    throw Object.assign(new Error("INVALID_CONVERSATION_ID"), { status: 400 });
   }
 
   if (typeof body !== "string") {
-    throw Object.assign(
-      new Error("MESSAGE_LENGTH"),
-      { status: 400 }
-    );
+    throw Object.assign(new Error("MESSAGE_LENGTH"), { status: 400 });
   }
 
   const message = body.trim();
 
-  if (
-    !message ||
-    message.length > 5000
-  ) {
-    throw Object.assign(
-      new Error("MESSAGE_LENGTH"),
-      { status: 400 }
-    );
+  if (!message || message.length > 5000) {
+    throw Object.assign(new Error("MESSAGE_LENGTH"), { status: 400 });
   }
 
   const sender = await getAuthRecord(userId);
 
   if (!sender) {
-    throw Object.assign(
-      new Error("NOT_A_MEMBER"),
-      { status: 403 }
-    );
+    throw Object.assign(new Error("NOT_A_MEMBER"), { status: 403 });
   }
 
-  const [result] = await pool.query(
-    `INSERT INTO messages
-       (conversation_id, sender_id, body)
-     SELECT ?, ?, ?
-     FROM conversation_members
-     WHERE conversation_id = ?
-       AND user_id = ?`,
-    [
-      normalizedConversationId,
-      userId,
-      message,
-      normalizedConversationId,
-      userId,
-    ]
+  const key = options.clientKey ?? null,
+    reply = options.replyTo ?? null;
+  if (
+    (key != null &&
+      (typeof key !== "string" || !/^[-a-zA-Z0-9_]{1,64}$/.test(key))) ||
+    (reply != null && !Number.isSafeInteger(reply))
+  )
+    throw Object.assign(new Error("INVALID_MESSAGE_CURSOR"), { status: 400 });
+  const rooms = await recipients(normalizedConversationId);
+  if (!rooms.includes("user:" + userId))
+    throw Object.assign(new Error("NOT_A_MEMBER"), { status: 403 });
+  if (reply != null) {
+    const [[target]] = await pool.execute(
+      "SELECT id FROM messages WHERE id=? AND conversation_id=?",
+      [reply, normalizedConversationId],
+    );
+    if (!target)
+      throw Object.assign(new Error("INVALID_MESSAGE_CURSOR"), { status: 400 });
+  }
+  const [result] = await pool.execute(
+    `INSERT INTO messages (conversation_id,sender_id,body,client_key,reply_to)
+    VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE id=LAST_INSERT_ID(id)`,
+    [normalizedConversationId, userId, message, key, reply],
   );
-
-  if (!result.affectedRows) {
-    throw Object.assign(
-      new Error("NOT_A_MEMBER"),
-      { status: 403 }
-    );
-  }
-
+  const [[row]] = await pool.execute(
+    `SELECT m.id,m.body,m.created_at AS createdAt,m.reply_to AS replyTo,r.body AS quote
+    FROM messages m LEFT JOIN messages r ON r.id=m.reply_to AND r.conversation_id=m.conversation_id
+    WHERE m.id=? AND m.conversation_id=? AND m.sender_id=?`,
+    [result.insertId, normalizedConversationId, userId],
+  );
+  if (!row || row.body !== message || row.replyTo !== reply)
+    throw Object.assign(new Error("MESSAGE_CONFLICT"), { status: 409 });
   const saved = {
-    id: result.insertId,
+    ...row,
     conversationId: normalizedConversationId,
     senderId: Number(userId),
     senderUsername: sender.username,
     senderDisplayName: sender.displayName,
-    body: message,
-    createdAt: new Date(),
   };
-
-  io.to(
-    `conversation:${normalizedConversationId}`
-  ).emit(
-    "message:new",
-    saved
-  );
-
+  io.to(rooms).emit("message:new", saved);
   return saved;
 }
 
@@ -1147,25 +1077,22 @@ async function saveMessage(
 // SEND MESSAGE
 // ============================================================
 
-app.post(
-  "/api/conversations/:id/messages",
-  auth,
-  async (req, res, next) => {
-    try {
-      const saved = await saveMessage(
-        req.user.id,
-        Number(req.params.id),
-        req.body?.body
-      );
+app.post("/api/conversations/:id/messages", auth, async (req, res, next) => {
+  try {
+    const saved = await saveMessage(
+      req.user.id,
+      Number(req.params.id),
+      req.body?.body,
+      req.body,
+    );
 
-      return res.status(201).json({
-        message: saved,
-      });
-    } catch (error) {
-      return next(error);
-    }
+    return res.status(201).json({
+      message: saved,
+    });
+  } catch (error) {
+    return next(error);
   }
-);
+});
 
 // ============================================================
 // SOCKET.IO AUTHENTICATION
@@ -1214,7 +1141,7 @@ io.use(async (socket, next) => {
   } catch (error) {
     console.error(
       "[Bingo] Socket auth database check failed:",
-      error.code || error.message
+      error.code || error.message,
     );
 
     return next(new Error("AUTH_CHECK_UNAVAILABLE"));
@@ -1233,16 +1160,11 @@ io.on("connection", (socket) => {
     try {
       const conversationId = Number(data?.conversationId);
 
-      if (
-        !Number.isSafeInteger(conversationId) ||
-        conversationId <= 0
-      ) {
+      if (!Number.isSafeInteger(conversationId) || conversationId <= 0) {
         throw new Error("INVALID_CONVERSATION_ID");
       }
 
-      if (
-        !(await isMember(conversationId, socket.user.id))
-      ) {
+      if (!(await isMember(conversationId, socket.user.id))) {
         throw new Error("NOT_A_MEMBER");
       }
 
@@ -1270,7 +1192,8 @@ io.on("connection", (socket) => {
       const message = await saveMessage(
         socket.user.id,
         Number(data?.conversationId),
-        data?.body
+        data?.body,
+        data,
       );
 
       if (typeof callback === "function") {
@@ -1305,9 +1228,7 @@ app.use((error, _req, res, _next) => {
   });
 
   return res.status(status).json({
-    error: status >= 500
-        ? "INTERNAL_SERVER_ERROR"
-        : error.message,
+    error: status >= 500 ? "INTERNAL_SERVER_ERROR" : error.message,
   });
 });
 
@@ -1319,6 +1240,7 @@ async function start() {
   await initializeDatabase();
   await ensureAuthSchema(pool);
   await ensureUserProfileSchema();
+  await social.install(pool);
 
   await fs.promises.mkdir(UPLOAD_DIR, {
     recursive: true,
@@ -1347,24 +1269,17 @@ start().catch((error) => {
 async function shutdown(signal) {
   console.log(`[Bingo] ${signal}: shutting down`);
 
-  server.close(async () => {
+  io.close(async () => {
     try {
-      io.close();
       await pool.end();
     } catch (error) {
-      console.error(
-        "[Bingo] Shutdown error:",
-        error.message
-      );
+      console.error("[Bingo] Shutdown error:", error.message);
     }
 
     process.exit(0);
   });
 
-  setTimeout(
-    () => process.exit(1),
-    10000
-  ).unref();
+  setTimeout(() => process.exit(1), 10000).unref();
 }
 
 process.on("SIGINT", () => shutdown("SIGINT"));
