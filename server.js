@@ -13,6 +13,7 @@ const { Server } = require("socket.io");
 const { createAuthRouter, ensureAuthSchema } = require("./auth");
 
 const social = require("./social");
+const conversationListQuery = require("./conversations");
 const app = express();
 const server = http.createServer(app);
 
@@ -864,41 +865,7 @@ app.post("/api/conversations", auth, async (req, res, next) => {
 app.get("/api/conversations", auth, async (req, res, next) => {
   try {
     const [rows] = await pool.execute(
-      `SELECT
-         c.id AS conversationId,
-         c.created_at AS createdAt,
-
-         last_message.id AS lastId, last_message.body AS lastMessage,
-         last_message.created_at AS lastMessageAt,
-
-         peer_member.user_id AS peerUserId,
-         peer_user.username AS peerUsername,
-         peer_user.display_name AS peerDisplayName,
-         peer_user.avatar_url AS peerAvatarUrl
-
-       FROM conversation_members cm
-
-       JOIN conversations c
-         ON c.id = cm.conversation_id
-
-       LEFT JOIN messages last_message
-         ON last_message.id = (
-           SELECT m.id
-           FROM messages m
-           WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1
-         )
-
-       LEFT JOIN conversation_members peer_member
-         ON peer_member.conversation_id = c.id
-        AND peer_member.user_id <> cm.user_id
-
-       LEFT JOIN users peer_user
-         ON peer_user.id = peer_member.user_id
-
-       WHERE cm.user_id = ?
-         AND NOT EXISTS (SELECT 1 FROM chat_aliases a WHERE a.old_id=c.id)
-       ORDER BY
-         COALESCE(last_message.created_at, c.created_at) DESC, last_message.id DESC, c.id DESC`,
+      conversationListQuery,
       [req.user.id],
     );
 

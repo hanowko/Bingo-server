@@ -135,6 +135,7 @@ function mount(app, db, auth) {
     if (!Number.isSafeInteger(cursor)) return;
     const author = Number(q.author || 0);
     if (!Number.isSafeInteger(author)) return;
+    const saved = q.scope === "saved";
     const following = q.scope === "following";
     const popular = q.scope === "popular";
     const rank = Number(q.beforeLikes ?? Number.MAX_SAFE_INTEGER);
@@ -149,6 +150,7 @@ function mount(app, db, auth) {
       FROM posts p JOIN users u ON u.id=p.author
       WHERE (?=0 OR p.author=?) AND NOT EXISTS
       (SELECT 1 FROM reactions WHERE user_id=? AND post=p.id AND kind='hide')
+      ${saved ? "AND EXISTS (SELECT 1 FROM reactions WHERE user_id=? AND post=p.id AND kind='save')" : ""}
       ${following ? "AND EXISTS (SELECT 1 FROM follows WHERE viewer=? AND target=p.author)" : ""}
       ${popular ? "HAVING likes < ? OR (likes = ? AND p.id < ?) ORDER BY likes DESC, p.id DESC" : "AND p.id < ? ORDER BY p.id DESC"}
       LIMIT 50`,
@@ -159,6 +161,7 @@ function mount(app, db, auth) {
         author,
         author,
         u,
+        ...(saved ? [u] : []),
         ...(following ? [u] : []),
         ...(popular ? [rank, rank] : []),
         cursor,
