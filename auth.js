@@ -287,52 +287,7 @@ async function deliverCode(contact, code, purpose) {
     return;
   }
 
-  const sid = process.env.TWILIO_ACCOUNT_SID;
-  const token = process.env.TWILIO_AUTH_TOKEN;
-  const from = process.env.TWILIO_FROM_NUMBER;
-
-  if (!sid || !token || !from) {
-    throw httpError(
-      "SMS_DELIVERY_NOT_CONFIGURED",
-      503
-    );
-  }
-
-  const form = new URLSearchParams({
-    To: contact.value,
-    From: from,
-    Body: `Bingo: ваш код ${code}. Действует 10 минут.`,
-  });
-
-  let response;
-
-  try {
-    response = await fetch(
-      `https://api.twilio.com/2010-04-01/Accounts/${encodeURIComponent(sid)}/Messages.json`,
-      {
-        method: "POST",
-        headers: {
-          Authorization:
-            `Basic ${Buffer.from(`${sid}:${token}`).toString("base64")}`,
-          "Content-Type": "application/x-www-form-urlencoded",
-        },
-        body: form,
-        signal: AbortSignal.timeout(15000),
-      }
-    );
-  } catch (_error) {
-    throw httpError(
-      "SMS_DELIVERY_FAILED",
-      502
-    );
-  }
-
-  if (!response.ok) {
-    throw httpError(
-      "SMS_DELIVERY_FAILED",
-      502
-    );
-  }
+  await require("./telegram").sendCode(contact.value, code, purpose);
 }
 
 async function sendVerification(
