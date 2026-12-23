@@ -794,6 +794,7 @@ function createAuthRouter(
           12
         );
 
+        const accountUid = crypto.randomBytes(16).toString("hex");
         const [created] = await connection.execute(
           `INSERT INTO users
              (
@@ -803,9 +804,9 @@ function createAuthRouter(
                email,
                phone,
                is_verified,
-               auth_version
+               auth_version, account_uid
              )
-           VALUES (?, ?, ?, ?, ?, 1, 0)`,
+           VALUES (?, ?, ?, ?, ?, 1, 0, ?)`,
           [
             challenge.username,
             challenge.username,
@@ -816,6 +817,7 @@ function createAuthRouter(
             challenge.contact_type === "phone"
               ? challenge.contact
               : null,
+            accountUid,
           ]
         );
 
@@ -830,6 +832,7 @@ function createAuthRouter(
 
         const user = {
           id: created.insertId,
+          accountUid,
           username: challenge.username,
           displayName: challenge.username,
           authVersion: 0,
@@ -893,34 +896,22 @@ function createAuthRouter(
           });
         }
 
-        const normalized = identifier.toLowerCase();
-
-        const normalizedPhone = identifier.replace(
-          /[()\s-]/g,
-          ""
-        );
-
+        const contact = normalizeContact(identifier);
+        const field = contact?.type ?? "username";
+        const value = contact?.value ?? identifier.toLowerCase();
+        if (!contact && !/^[a-z0-9_]{3,32}$/.test(value)) {
+          return res.status(401).json({ error: "INVALID_CREDENTIALS" });
+        }
+        // Match one identifier type only. Reject collation aliases and ambiguity.
         const [rows] = await pool.execute(
-          `SELECT
-             id,
-             username,
-             display_name,
-             password_hash,
-             auth_version
-           FROM users
-           WHERE username = ?
-              OR email = ?
-              OR phone = ?
-           LIMIT 1`,
-          [
-            normalized,
-            normalized,
-            normalizedPhone,
-          ]
+          `SELECT id, username, display_name, password_hash, auth_version, account_uid,
+                  ${field} AS matched_identifier
+           FROM users WHERE ${field} = ? LIMIT 2`,
+          [value]
         );
 
         if (
-          !rows.length ||
+          rows.length !== 1 || rows[0].matched_identifier !== value ||
           !(await bcrypt.compare(
             password,
             rows[0].password_hash
@@ -937,7 +928,8 @@ function createAuthRouter(
           id: row.id,
           username: row.username,
           displayName: row.display_name,
-          authVersion: Number(row.auth_version || 0),
+          accountUid: row.account_uid,
+          authVersion: Number(row.auth_version),
         };
 
         return res.json({
@@ -959,14 +951,14 @@ function createAuthRouter(
   async function phoneAccount(contact) {
     if (contact?.type !== "phone") throw httpError("INVALID_CONTACT");
     const [rows] = await pool.execute(
-      "SELECT id, username, display_name, auth_version FROM users WHERE phone = ? AND is_verified = 1 LIMIT 1",
+      "SELECT id, username, display_name, auth_version, account_uid FROM users WHERE phone = ? AND is_verified = 1 LIMIT 1",
       [contact.value]
     );
     return rows[0];
   }
 
   function accountScope(row) {
-    return String(row.id) + ":" + Number(row.auth_version || 0);
+    return crypto.createHash("sha256").update(row.account_uid + ":" + row.auth_version).digest("hex").slice(0, 32);
   }
 
   router.post("/login/telegram/start", sendCodeRateLimit, async (req, res, next) => {
@@ -1004,7 +996,7 @@ function createAuthRouter(
         displayName: account.display_name,
       };
       return res.json({
-        token: makeToken({ ...user, authVersion: Number(account.auth_version || 0) }),
+        token: makeToken({ ...user, accountUid: account.account_uid, authVersion: Number(account.auth_version) }),
         user,
       });
     } catch (error) {
@@ -1029,9 +1021,9 @@ function createAuthRouter(
         }
 
         const [users] = await pool.execute(
-          `SELECT id
+          `SELECT id, account_uid
            FROM users
-           WHERE ${contact.type} = ?
+           WHERE BINARY ${contact.type} = BINARY ?
              AND is_verified = 1
            LIMIT 1`,
           [contact.value]
@@ -1041,7 +1033,8 @@ function createAuthRouter(
           await sendVerification(
             pool,
             contact,
-            "reset"
+            "reset",
+            users[0].account_uid
           );
         }
 
@@ -1081,10 +1074,16 @@ function createAuthRouter(
           });
         }
 
+        const [owners] = await pool.execute(
+          `SELECT account_uid FROM users WHERE BINARY ${contact.type} = BINARY ? AND is_verified = 1 LIMIT 2`,
+          [contact.value]
+        );
+        if (owners.length !== 1) throw httpError("CODE_NOT_FOUND_OR_EXPIRED");
         const result = await verifyCode(
           pool,
           {
             contact,
+            username: owners[0].account_uid,
             purpose: "reset",
             code,
           }
@@ -1102,6 +1101,7 @@ function createAuthRouter(
             typ: "verified_contact",
             vid: result.row.id,
             purpose: "reset",
+            accountUid: owners[0].account_uid,
             contact: contact.value,
           }
         );
@@ -1180,7 +1180,7 @@ function createAuthRouter(
           !challenge.verified_at ||
           challenge.consumed_at ||
           Number(challenge.is_valid) !== 1 ||
-          challenge.contact !== proof.contact
+          !proof.accountUid || challenge.contact !== proof.contact
         ) {
           await connection.rollback();
 
@@ -1192,11 +1192,11 @@ function createAuthRouter(
         const [users] = await connection.execute(
           `SELECT id
            FROM users
-           WHERE email = ?
-              OR phone = ?
+           WHERE account_uid = ? AND (BINARY email = BINARY ? OR phone = ?)
            LIMIT 1
            FOR UPDATE`,
           [
+            proof.accountUid,
             proof.contact,
             proof.contact,
           ]
@@ -1267,6 +1267,7 @@ async function ensureAuthSchema(pool) {
     ["phone", "VARCHAR(20) NULL"],
     ["is_verified", "TINYINT(1) NOT NULL DEFAULT 0"],
     ["auth_version", "INT UNSIGNED NOT NULL DEFAULT 0"],
+    ["account_uid", "CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL"],
   ];
 
   for (const [name, definition] of columns) {
@@ -1287,7 +1288,17 @@ async function ensureAuthSchema(pool) {
     }
   }
 
+  // Backfill each account once, even after an interrupted migration.
+  const [unbound] = await pool.query("SELECT id FROM users WHERE account_uid IS NULL");
+  for (const row of unbound) {
+    await pool.execute(
+      "UPDATE users SET account_uid = ? WHERE id = ? AND account_uid IS NULL",
+      [crypto.randomBytes(16).toString("hex"), row.id]
+    );
+  }
+
   const indexes = [
+    ["uq_users_account_uid", "account_uid"],
     ["uq_users_email", "email"],
     ["uq_users_phone", "phone"],
   ];
@@ -1331,6 +1342,30 @@ async function ensureAuthSchema(pool) {
         (created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+  // One-time migration check. Log totals only, never contacts or session data.
+  if (unbound.length) {
+    const [[audit]] = await pool.query(`
+      SELECT COUNT(*) AS accounts,
+        COUNT(DISTINCT u.account_uid) AS bindings,
+        COUNT(v.id) AS linked,
+        COUNT(CASE WHEN v.username <> u.username THEN 1 END) AS renamed,
+        COUNT(CASE WHEN other.id IS NOT NULL THEN 1 END) AS reassigned
+      FROM users u
+      LEFT JOIN auth_verifications v ON v.id = (
+        SELECT MAX(r.id) FROM auth_verifications r
+        WHERE r.purpose = 'register' AND r.consumed_at IS NOT NULL
+          AND r.verified_at IS NOT NULL
+          AND ((r.contact_type = 'email' AND BINARY r.contact = BINARY u.email)
+            OR (r.contact_type = 'phone' AND r.contact = u.phone))
+      )
+      LEFT JOIN users other ON other.username = v.username AND other.id <> u.id
+    `);
+    console.info("[Bingo] Account binding audit: " + JSON.stringify(audit));
+    if (Number(audit.bindings) !== Number(audit.accounts)) {
+      throw new Error("ACCOUNT_BINDING_MIGRATION_FAILED");
+    }
+  }
+
   const [purposeColumns] = await pool.query(
     "SHOW COLUMNS FROM auth_verifications LIKE 'purpose'"
   );

@@ -22,7 +22,7 @@ function setup() {
     getConnection: async () => pool,
     beginTransaction() {}, rollback() {}, commit() {}, release() {},
     async execute(sql, params) {
-      if (sql.includes("FROM users")) return [[{id: 42, auth_version: 2, username: "test"}]];
+      if (sql.includes("FROM users")) return [[{id: 42, account_uid: "a".repeat(32), auth_version: 2, username: "test"}]];
       if (sql.includes("COUNT(*)")) return [[{total: 0}]];
       if (sql.includes("INSERT INTO auth_verifications")) {
         assert.equal(params[3], "login");
@@ -30,7 +30,7 @@ function setup() {
         return [{insertId: 1}];
       }
       if (sql.includes("FOR UPDATE")) {
-        assert.equal(params[1], "42:2");
+        assert.match(params[1], /^[a-f0-9]{32}$/);
         assert.equal(params[2], "login");
         return [consumed ? [] : [{id: 1, code_hash: hash, attempts: 0, is_valid: 1}]];
       }

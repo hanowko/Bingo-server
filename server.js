@@ -294,13 +294,11 @@ async function removePreviousUpload(url) {
 // AUTHENTICATION
 // ============================================================
 
+const { sessionClaims, matchesAccount } = require("./session-binding");
+
 function makeToken(user) {
   return jwt.sign(
-    {
-      id: user.id,
-      username: user.username,
-      authVersion: Number(user.authVersion || 0),
-    },
+    sessionClaims(user),
     JWT_SECRET,
     {
       expiresIn: "30d",
@@ -308,69 +306,28 @@ function makeToken(user) {
   );
 }
 
-// Кэш данных пользователя.
-const AUTH_CACHE_TTL_MS = 30 * 1000;
-const AUTH_CACHE_MAX_ENTRIES = 5000;
-const authCache = new Map();
-
+// Check the current account binding on every request and socket handshake.
 async function getAuthRecord(userId) {
-  const key = String(userId);
-  const now = Date.now();
-  const cached = authCache.get(key);
-
-  if (cached && cached.expiresAt > now) {
-    authCache.delete(key);
-    authCache.set(key, cached);
-    return cached;
-  }
-
+  if (!Number.isSafeInteger(userId) || userId < 1) return null;
   const [rows] = await pool.execute(
-    `SELECT auth_version, username, display_name
-     FROM users
-     WHERE id = ?
-     LIMIT 1`,
+    "SELECT id, account_uid, auth_version, username, display_name FROM users WHERE id = ? LIMIT 1",
     [userId],
   );
-
-  if (!rows.length) {
-    authCache.delete(key);
-    return null;
-  }
-
-  if (authCache.size >= AUTH_CACHE_MAX_ENTRIES) {
-    authCache.delete(authCache.keys().next().value);
-  }
-
-  const record = {
-    authVersion: Number(rows[0].auth_version ?? 0),
-    username: rows[0].username,
-    displayName: rows[0].display_name,
-    expiresAt: now + AUTH_CACHE_TTL_MS,
-  };
-
-  authCache.set(key, record);
-
-  return record;
+  const row = rows[0];
+  return row ? {
+    id: row.id,
+    accountUid: row.account_uid,
+    authVersion: Number(row.auth_version),
+    username: row.username,
+    displayName: row.display_name,
+  } : null;
 }
 
-function invalidateAuthRecord(userId) {
-  authCache.delete(String(userId));
-}
-
-// Сброс кэша при отключении пользователя после сброса пароля.
-const authIo = {
-  in(room) {
-    const match = /^user:(\d+)$/.exec(String(room));
-
-    if (match) {
-      invalidateAuthRecord(match[1]);
-    }
-
-    return io.in(room);
-  },
-};
-
-app.use("/api/auth", createAuthRouter(pool, JWT_SECRET, makeToken, authIo));
+app.use("/api", (_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
+app.use("/api/auth", createAuthRouter(pool, JWT_SECRET, makeToken, io));
 
 // Проверка JWT.
 async function auth(req, res, next) {
@@ -387,7 +344,7 @@ async function auth(req, res, next) {
   let payload;
 
   try {
-    payload = jwt.verify(token, JWT_SECRET);
+    payload = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
   } catch (_error) {
     return res.status(401).json({
       error: "INVALID_OR_EXPIRED_TOKEN",
@@ -403,26 +360,13 @@ async function auth(req, res, next) {
   try {
     const record = await getAuthRecord(payload.id);
 
-    if (!record) {
+    if (!matchesAccount(payload, record)) {
       return res.status(401).json({
         error: "SESSION_REVOKED",
       });
     }
 
-    const tokenVersion = Number(payload.authVersion ?? 0);
-    const currentVersion = record.authVersion;
-
-    if (
-      !Number.isSafeInteger(tokenVersion) ||
-      !Number.isSafeInteger(currentVersion) ||
-      tokenVersion !== currentVersion
-    ) {
-      return res.status(401).json({
-        error: "SESSION_REVOKED",
-      });
-    }
-
-    req.user = payload;
+    req.user = { ...payload, username: record.username };
 
     return next();
   } catch (error) {
@@ -573,7 +517,6 @@ app.put("/api/users/me", auth, async (req, res, next) => {
       [username, displayName, bio || null, req.user.id],
     );
 
-    invalidateAuthRecord(req.user.id);
 
     const user = await getUserProfile(req.user.id);
 
@@ -1075,7 +1018,7 @@ io.use(async (socket, next) => {
   let payload;
 
   try {
-    payload = jwt.verify(token, JWT_SECRET);
+    payload = jwt.verify(token, JWT_SECRET, { algorithms: ["HS256"] });
   } catch (_error) {
     return next(new Error("INVALID_TOKEN"));
   }
@@ -1087,22 +1030,11 @@ io.use(async (socket, next) => {
   try {
     const record = await getAuthRecord(payload.id);
 
-    if (!record) {
+    if (!matchesAccount(payload, record)) {
       return next(new Error("SESSION_REVOKED"));
     }
 
-    const tokenVersion = Number(payload.authVersion ?? 0);
-    const currentVersion = record.authVersion;
-
-    if (
-      !Number.isSafeInteger(tokenVersion) ||
-      !Number.isSafeInteger(currentVersion) ||
-      tokenVersion !== currentVersion
-    ) {
-      return next(new Error("SESSION_REVOKED"));
-    }
-
-    socket.user = payload;
+    socket.user = { ...payload, username: record.username };
 
     return next();
   } catch (error) {
