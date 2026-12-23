@@ -467,7 +467,7 @@ async function verifyCode(
 
     await connection.execute(
       `UPDATE auth_verifications
-       SET verified_at = NOW()
+       SET verified_at = NOW() ${purpose === 'login' ? ', consumed_at = NOW()' : ''}
        WHERE id = ?`,
       [row.id]
     );
@@ -954,6 +954,64 @@ function createAuthRouter(
     }
   );
 
+  // Bind login codes to this account and session generation. Never reuse
+  // a registration or reset challenge to create a session.
+  async function phoneAccount(contact) {
+    if (contact?.type !== "phone") throw httpError("INVALID_CONTACT");
+    const [rows] = await pool.execute(
+      "SELECT id, username, display_name, auth_version FROM users WHERE phone = ? AND is_verified = 1 LIMIT 1",
+      [contact.value]
+    );
+    return rows[0];
+  }
+
+  function accountScope(row) {
+    return String(row.id) + ":" + Number(row.auth_version || 0);
+  }
+
+  router.post("/login/telegram/start", sendCodeRateLimit, async (req, res, next) => {
+    try {
+      const contact = normalizeContact(req.body?.contact);
+      const account = await phoneAccount(contact);
+      if (account) {
+        try {
+          await sendVerification(pool, contact, "login", accountScope(account));
+        } catch (error) {
+          // Keep the response identical for unknown and unlinked numbers.
+          if (error.message !== "TELEGRAM_ACCOUNT_NOT_LINKED") throw error;
+        }
+      }
+      return res.json({ ok: true, expiresInSeconds: CODE_TTL_MINUTES * 60 });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
+  router.post("/login/telegram/verify", verifyCodeRateLimit, async (req, res, next) => {
+    try {
+      const contact = normalizeContact(req.body?.contact);
+      const code = String(req.body?.code ?? "").trim();
+      if (!/^\d{6}$/.test(code)) throw httpError("INVALID_CODE");
+      const account = await phoneAccount(contact);
+      if (!account) throw httpError("CODE_NOT_FOUND_OR_EXPIRED");
+      const result = await verifyCode(pool, {
+        contact, code, purpose: "login", username: accountScope(account),
+      });
+      if (result.error) throw httpError(result.error, result.status);
+      const user = {
+        id: account.id,
+        username: account.username,
+        displayName: account.display_name,
+      };
+      return res.json({
+        token: makeToken({ ...user, authVersion: Number(account.auth_version || 0) }),
+        user,
+      });
+    } catch (error) {
+      return next(error);
+    }
+  });
+
   // Запрос кода восстановления пароля.
   router.post(
     "/password/reset/start",
@@ -1258,7 +1316,7 @@ async function ensureAuthSchema(pool) {
       contact VARCHAR(254) NOT NULL,
       contact_type ENUM('email','phone') NOT NULL,
       username VARCHAR(32) NULL,
-      purpose ENUM('register','reset') NOT NULL,
+      purpose ENUM('register','reset','login') NOT NULL,
       code_hash CHAR(64) NOT NULL,
       attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
       expires_at DATETIME NOT NULL,
@@ -1273,6 +1331,14 @@ async function ensureAuthSchema(pool) {
         (created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+  const [purposeColumns] = await pool.query(
+    "SHOW COLUMNS FROM auth_verifications LIKE 'purpose'"
+  );
+  if (purposeColumns[0]?.Type === "enum('register','reset')") {
+    await pool.query(
+      "ALTER TABLE auth_verifications MODIFY purpose ENUM('register','reset','login') NOT NULL"
+    );
+  }
 }
 
 module.exports = {
