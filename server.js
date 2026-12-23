@@ -1,6 +1,6 @@
 require("dotenv").config();
 
-const http = require("http");
+const { createSecureServer } = require("./secure-server");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -15,7 +15,7 @@ const { createAuthRouter, ensureAuthSchema } = require("./auth");
 const social = require("./social");
 const conversationListQuery = require("./conversations");
 const app = express();
-const server = http.createServer(app);
+const server = createSecureServer(app);
 
 const PORT = Number(process.env.SERVER_PORT || process.env.PORT || 4053);
 const HOST = "0.0.0.0";
@@ -1214,7 +1214,7 @@ async function start() {
   });
 
   server.listen(PORT, HOST, () => {
-    console.log(`[Bingo] Server started on ${HOST}:${PORT}`);
+    console.log(`[Bingo] HTTPS server started on ${HOST}:${PORT}`);
     console.log("[Bingo] Database connected; tables checked/created.");
   });
 }
