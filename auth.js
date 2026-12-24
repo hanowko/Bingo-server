@@ -1157,7 +1157,7 @@ function createAuthRouter(
         const [challenges] = await connection.execute(
           `SELECT
              id,
-             contact,
+             contact, username,
              verified_at,
              consumed_at,
              expires_at,
@@ -1180,7 +1180,7 @@ function createAuthRouter(
           !challenge.verified_at ||
           challenge.consumed_at ||
           Number(challenge.is_valid) !== 1 ||
-          !proof.accountUid || challenge.contact !== proof.contact
+          !proof.accountUid || challenge.username !== proof.accountUid || challenge.contact !== proof.contact
         ) {
           await connection.rollback();
 
@@ -1342,15 +1342,26 @@ async function ensureAuthSchema(pool) {
         (created_at)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
-  // One-time migration check. Log totals only, never contacts or session data.
   if (unbound.length) {
-    const [[audit]] = await pool.query(`
-      SELECT COUNT(*) AS accounts,
-        COUNT(DISTINCT u.account_uid) AS bindings,
+    const [[audit]] = await pool.query(
+      "SELECT COUNT(*) AS accounts, COUNT(DISTINCT account_uid) AS bindings FROM users"
+    );
+    if (Number(audit.bindings) !== Number(audit.accounts)) {
+      throw new Error("ACCOUNT_BINDING_MIGRATION_FAILED");
+    }
+  }
+
+  try {
+    // A dashboard can lose the migration log on restart. Recheck a bounded
+    // sample without reading messages or logging user identifiers.
+    const [[identity]] = await pool.query(`
+      SELECT COUNT(*) AS accounts, COUNT(DISTINCT u.account_uid) AS bindings,
         COUNT(v.id) AS linked,
         COUNT(CASE WHEN v.username <> u.username THEN 1 END) AS renamed,
-        COUNT(CASE WHEN other.id IS NOT NULL THEN 1 END) AS reassigned
-      FROM users u
+        COUNT(CASE WHEN alt.id IS NOT NULL THEN 1 END) AS reassigned,
+        COUNT(CASE WHEN alias_user.id IS NOT NULL THEN 1 END) AS display_aliases
+      FROM (SELECT id, username, display_name, account_uid, email, phone
+            FROM users ORDER BY id DESC LIMIT 100) u
       LEFT JOIN auth_verifications v ON v.id = (
         SELECT MAX(r.id) FROM auth_verifications r
         WHERE r.purpose = 'register' AND r.consumed_at IS NOT NULL
@@ -1358,14 +1369,13 @@ async function ensureAuthSchema(pool) {
           AND ((r.contact_type = 'email' AND BINARY r.contact = BINARY u.email)
             OR (r.contact_type = 'phone' AND r.contact = u.phone))
       )
-      LEFT JOIN users other ON other.username = v.username AND other.id <> u.id
+      LEFT JOIN users alt ON alt.username = v.username AND alt.id <> u.id
+      LEFT JOIN users alias_user ON alias_user.username = u.display_name AND alias_user.id <> u.id
     `);
-    console.info("[Bingo] Account binding audit: " + JSON.stringify(audit));
-    if (Number(audit.bindings) !== Number(audit.accounts)) {
-      throw new Error("ACCOUNT_BINDING_MIGRATION_FAILED");
-    }
+    console.info("[Bingo] Binding totals " + JSON.stringify(identity));
+  } catch (error) {
+    console.warn("[Bingo] Binding totals unavailable", error.code);
   }
-
   const [purposeColumns] = await pool.query(
     "SHOW COLUMNS FROM auth_verifications LIKE 'purpose'"
   );
