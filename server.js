@@ -98,6 +98,8 @@ app.use(
 );
 
 app.use(cors(corsConfig));
+const media = require("./performance");
+media.install(app, UPLOAD_DIR);
 app.use(express.json({ limit: "1mb" }));
 
 app.use(
@@ -283,6 +285,7 @@ async function removePreviousUpload(url) {
 
   try {
     await fs.promises.unlink(path.join(UPLOAD_DIR, filename));
+    await media.removeVariants(path.join(UPLOAD_DIR, filename));
   } catch (error) {
     if (error.code !== "ENOENT") {
       console.warn("[Bingo] Could not remove previous profile image.");
@@ -427,6 +430,7 @@ app.get("/ready", async (_req, res) => {
 
     return res.json({
       status: "ready",
+      version: "1.3.5",
       database: "connected",
     });
   } catch (error) {
@@ -614,6 +618,7 @@ app.put(
           req.user.id,
         ]);
 
+        media.warm(filePath);
         await removePreviousUpload(previousRows[0].imageUrl);
       } catch (error) {
         await fs.promises.unlink(filePath).catch(() => {});
@@ -813,6 +818,7 @@ app.get("/api/conversations", auth, async (req, res, next) => {
     );
 
     return res.json({
+      viewer: { id: req.user.id, username: req.user.username },
       conversations: rows,
     });
   } catch (error) {
